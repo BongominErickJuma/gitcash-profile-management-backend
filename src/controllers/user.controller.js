@@ -16,7 +16,8 @@ exports.getProfile = async (req, res) => {
 
     if (!user) return res.status(404).json({ error: 'User not found' });
 
-    // delete fields company_name and company_name if role is developer && delete fields fullname and username if role is organization
+    // delete fields company_name and contact_name if role is developer
+    // delete fields fullname and username if role is organization
     if (user.role === 'developer') {
       delete user.company_name;
       delete user.contact_name;
@@ -34,6 +35,23 @@ exports.getProfile = async (req, res) => {
         'SELECT * FROM developer_profiles WHERE user_id = ?',
         [req.user.id]
       );
+
+      // FETCH SKILLS
+      if (profile) {
+        const skills = await query(
+          `SELECT 
+            s.id,
+            s.name,
+            s.category,
+            ds.is_primary
+           FROM developer_skills ds
+           JOIN skills s ON s.id = ds.skill_id
+           WHERE ds.developer_profile_id = ?`,
+          [profile.id]
+        );
+
+        profile.skills = skills;
+      }
     }
 
     if (user.role === 'organization') {
@@ -248,8 +266,7 @@ exports.updateProfile = async (req, res) => {
           'state',
           'country',
           'experience_level',
-          'bio',
-          'national_id_file'
+          'bio'
         ];
 
         const profileFieldsValid = profileFields.every(

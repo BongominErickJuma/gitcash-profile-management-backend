@@ -15,10 +15,9 @@ const authController = require('../controllers/auth.controller');
 
 const {
   validateLogin,
-  validateSignup,
-  validateForgotPassword,
-  validateResetPassword
+  validateSignup
 } = require('../middlewares/validation.middleware');
+const { authenticate } = require('../middlewares/auth.middleware');
 
 const authRateLimit = (req, res, next) => next();
 rdResetRateLimit = (req, res, next) => next();
@@ -60,5 +59,26 @@ router.post('/verify-otp', authController.verifySignUpOTP);
  */
 
 router.post('/resend-otp', authController.resendSignUpOTP);
+
+/**
+ * POST /api/auth/forgot-password
+ * User forgot password endpoint
+ */
+
+router.post('/forgot-password', authController.forgotPassword);
+
+/**
+ * POST /api/auth/verify-forgot-password-otp
+ * User verify forgot password OTP endpoint
+ */
+
+router.post('/verify-forgot-password', authController.verifyForgotPassword);
+
+/**
+ * POST /api/auth/reset-password
+ * User reset password endpoint
+ */
+
+router.post('/reset-password', authenticate, authController.resetPassword);
 
 module.exports = router;

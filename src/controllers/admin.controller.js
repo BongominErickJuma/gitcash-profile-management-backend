@@ -10,8 +10,9 @@ exports.getDevelopers = async (req, res) => {
         u.fullname,
         u.username,
         u.email,
+        u.phone,
         dp.verification_status,
-        dp.rejection_reason,
+        dp.reason,
         dp.created_at
       FROM developer_profiles dp
       JOIN users u ON dp.user_id = u.id
@@ -33,8 +34,9 @@ exports.getOrganizations = async (req, res) => {
         u.id AS user_id,
         u.company_name,
         u.email,
+        u.phone,
         op.verification_status,
-        op.rejection_reason,
+        op.reason,
         op.created_at
       FROM organization_profiles op
       JOIN users u ON op.user_id = u.id
@@ -67,9 +69,10 @@ exports.getVerifications = async (req, res) => {
         u.id AS user_id,
         u.fullname AS name,
         u.email,
+        u.phone,
         'developer' AS type,
         dp.verification_status,
-        dp.rejection_reason,
+        dp.reason,
         dp.created_at
       FROM developer_profiles dp
       JOIN users u ON dp.user_id = u.id
@@ -82,9 +85,10 @@ exports.getVerifications = async (req, res) => {
         u.id AS user_id,
         u.company_name AS name,
         u.email,
+        u.phone,
         'organization' AS type,
         op.verification_status,
-        op.rejection_reason,
+        op.reason,
         op.created_at
       FROM organization_profiles op
       JOIN users u ON op.user_id = u.id
@@ -116,7 +120,7 @@ exports.approveProfile = async (req, res) => {
     const result = await query(
       `UPDATE ${table}
        SET verification_status = 'approved',
-           rejection_reason = NULL
+           reason = NULL
        WHERE user_id = ?`,
       [id]
     );
@@ -198,7 +202,7 @@ exports.rejectProfile = async (req, res) => {
     const result = await query(
       `UPDATE ${table}
        SET verification_status = 'rejected',
-           rejection_reason = ?
+           reason = ?
        WHERE user_id = ?`,
       [reason, id]
     );

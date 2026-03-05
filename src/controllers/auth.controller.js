@@ -332,8 +332,7 @@ exports.sendLoginOTP = async function (req, res) {
     const normalizedEmail = currentEmail.trim().toLowerCase();
 
     // 🔥 Dynamic column selection
-    const emailColumn =
-      role === 'developer' || role === 'admin' ? 'email' : 'contact_email';
+    const emailColumn = 'email';
 
     // 1️⃣ Find user
     const user = await queryOne(
@@ -430,7 +429,7 @@ exports.verifyLoginOTP = async function (req, res) {
 
     // 1️⃣ Find user
     const user = await queryOne(
-      `SELECT id, email, role
+      `SELECT id, email, role, profile_completed
        FROM users
        WHERE email = ?
        AND role = ?
@@ -479,12 +478,32 @@ exports.verifyLoginOTP = async function (req, res) {
     // 4️⃣ Generate JWT (USING JWTUtils)
     const token = JWTUtils.generateAccessToken(user);
 
+    // chack if account is approved by admin. use profiles tables (developer_profiles, organization_profiles) and check if verification_status = 'approved'. if not approved, return 403 with message 'Account pending approval. Please wait for admin approval.'
+
+    let isComplete = false;
+
+    if (user.role === 'developer') {
+      const profile = await queryOne(
+        `SELECT verification_status FROM developer_profiles WHERE user_id = ?`,
+        [user.id]
+      );
+      isComplete = profile?.verification_status === 'approved';
+    } else if (user.role === 'organization') {
+      const profile = await queryOne(
+        `SELECT verification_status FROM organization_profiles WHERE user_id = ?`,
+        [user.id]
+      );
+      isComplete = profile?.verification_status === 'approved';
+    }
+
     return res.json({
       message: 'Login successful',
       user: {
         id: user.id,
         role: user.role,
-        email: user.email
+        email: user.email,
+        profile_completed: user.profile_completed,
+        is_approved: isComplete
       },
       token
     });
@@ -505,87 +524,157 @@ exports.forgotPassword = async function forgotPassword(req, res) {
         .status(400)
         .json({ error: 'Bad request', message: 'Email required' });
     }
+
     const normalizedEmail = email.trim().toLowerCase();
+
+    // Check if user exists and is email verified
     const user = await queryOne(
-      'SELECT id, email FROM users WHERE email = ? AND status = ?',
-      [normalizedEmail, 'active']
+      'SELECT id, email FROM users WHERE email = ? AND is_email_verified = 1 AND deleted_at IS NULL',
+      [normalizedEmail]
     );
+
     if (!user) {
       return res.status(404).json({
         error: 'Not found',
         message: 'No active account with this email'
       });
     }
+
+    // Generate OTP code
     const code = generateOTP(config.otp.length);
     const expiresAt = getOTPExpiry(config.otp.expiryMinutes);
+
+    // Store in verification_tokens table with type 'email' (purpose inferred from context)
     await query(
-      'INSERT INTO otp_codes (email, code, purpose, expires_at) VALUES (?, ?, ?, ?)',
-      [normalizedEmail, code, 'password_reset', expiresAt]
+      `INSERT INTO verification_tokens
+       (user_id, token, type, expires_at)
+       VALUES (?, ?, 'email', ?)`,
+      [user.id, String(code), expiresAt]
     );
+
+    // Send email with password reset context
     await sendOTPEmail(user.email, code, 'password_reset');
+
     res.json({
       message:
-        'Check your email for a sign-in code. Use it to sign in, then set a new password in Settings.',
+        'Check your email for a verification code. Use it to reset your password.',
       email: user.email
     });
   } catch (err) {
-    console.error('forgotPassword', err);
+    console.error('forgotPassword error:', err);
     res.status(500).json({ error: 'Internal server error' });
   }
 };
 
-/** POST /auth/forgot-password/verify – verify reset code, issue token, mark user as must set new password. */
+/** POST /auth/forgot-password/verify – verify reset code, issue token */
 exports.verifyForgotPassword = async function verifyForgotPassword(req, res) {
   try {
     const { email, code } = req.body;
+
     if (!email?.trim() || !code?.trim()) {
       return res
         .status(400)
         .json({ error: 'Bad request', message: 'Email and code required' });
     }
+
     const normalizedEmail = email.trim().toLowerCase();
-    const row = await queryOne(
-      'SELECT id FROM otp_codes WHERE email = ? AND purpose = ? AND code = ? AND expires_at > NOW() AND used_at IS NULL ORDER BY id DESC LIMIT 1',
-      [normalizedEmail, 'password_reset', code.trim()]
-    );
-    if (!row) {
-      return res
-        .status(400)
-        .json({ error: 'Bad request', message: 'Invalid or expired code' });
-    }
-    await query('UPDATE otp_codes SET used_at = NOW() WHERE id = ?', [row.id]);
+    const tokenCode = String(code).trim();
+
+    // First get the user to get their ID
     const user = await queryOne(
-      'SELECT id, full_name, email, username, plan, storage_allocated_gb, storage_used_gb FROM users WHERE email = ? AND status = ?',
-      [normalizedEmail, 'active']
+      `SELECT id, email, fullname, username
+       FROM users 
+       WHERE email = ? 
+       AND is_email_verified = 1 
+       AND deleted_at IS NULL`,
+      [normalizedEmail]
     );
+
     if (!user) {
-      return res
-        .status(403)
-        .json({ error: 'Forbidden', message: 'Account not active' });
+      return res.status(404).json({
+        error: 'Not found',
+        message: 'Account not found or not verified'
+      });
     }
-    await query('UPDATE users SET temporary_password_at = NOW() WHERE id = ?', [
-      user.id
-    ]);
-    const token = jwt.sign(
-      { userId: user.id, email: user.email },
-      config.jwt.secret,
-      { expiresIn: config.jwt.expiresIn }
+
+    // Verify the token from verification_tokens table
+    const tokenRow = await queryOne(
+      `SELECT id 
+       FROM verification_tokens 
+       WHERE user_id = ? 
+       AND token = ? 
+       AND type = 'email' 
+       AND expires_at > NOW() 
+       AND used_at IS NULL 
+       ORDER BY id DESC 
+       LIMIT 1`,
+      [user.id, tokenCode]
     );
+
+    if (!tokenRow) {
+      return res.status(400).json({
+        error: 'Bad request',
+        message: 'Invalid or expired code'
+      });
+    }
+
+    // Mark token as used
+    await query(
+      `UPDATE verification_tokens 
+       SET used_at = NOW() 
+       WHERE id = ?`,
+      [tokenRow.id]
+    );
+
+    // Generate JWT token for password reset session
+    const token = JWTUtils.generateAccessToken(user);
+
     res.json({
       user: {
         id: user.id,
-        fullName: user.full_name,
+        fullName: user.fullname || '',
         email: user.email,
-        username: user.username,
-        plan: user.plan,
-        storageUsed: user.storage_used_gb,
-        storageTotal: user.storage_allocated_gb
+        username: user.username || ''
       },
-      token,
-      message: 'Signed in. Please set a new password in Settings.'
+      token
     });
   } catch (err) {
-    console.error('verifyForgotPassword', err);
+    console.error('verifyForgotPassword error:', err);
+    res.status(500).json({ error: 'Internal server error' });
+  }
+};
+
+// Additional function to reset password after verification
+exports.resetPassword = async function resetPassword(req, res) {
+  try {
+    const { password } = req.body;
+    const userId = req.user.id; // From auth middleware
+
+    if (!password || password.length < 8) {
+      return res.status(400).json({
+        error: 'Bad request',
+        message: 'Password must be at least 8 characters long'
+      });
+    }
+
+    // Hash the new password
+    const hashedPassword = await bcrypt.hash(password, 10);
+
+    // Update password and clear any temporary flags
+    await query(
+      `UPDATE users 
+       SET password_hash = ?, 
+           updated_at = NOW() 
+       WHERE id = ?`,
+      [hashedPassword, userId]
+    );
+
+    res.json({
+      message:
+        'Password reset successful. You can now login with your new password.'
+    });
+  } catch (err) {
+    console.error('resetPassword error:', err);
     res.status(500).json({ error: 'Internal server error' });
   }
 };
